@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "rapidsa-ai-pick",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-14",
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/", "/api/*", "/p/*", "/robots.txt", "/sitemap.xml"] },
+  // 읽은 자료를 저장해 GenRank API를 아낀다. id를 비워 두면 배포할 때 자동으로 만들어진다.
+  "kv_namespaces": [{ "binding": "STORE" }],
+  // 저장된 자료가 없어 API를 새로 불러야 할 때만 세는 한도. 한 사람이 하루치를 다 쓰지 못하게 한다.
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "7301", "simple": { "limit": 10, "period": 60 } }]
+  // 주소에 사용자가 찾는 말이 들어가므로 요청 기록(observability)은 켜지 않는다.
+  // 비밀 값: npx wrangler secret put GENRANK_API_KEY
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>빨리사 | 뭘 살지 말하면 AI 추천을 모아 쇼핑몰까지</title>
+<meta name="description" content="“쿠팡에서 생수 추천해줘”라고 말하면 AI 6곳이 많이 말한 상품과 늘 묻는 AI가 놓친 상품을 보여 주고, 쇼핑몰에서 바로 찾아 줍니다. 출처: GenRank.com">
+<meta property="og:type" content="website">
+<meta property="og:title" content="뭘 살지 말만 하세요. 빨리사">
+<meta property="og:description" content="AI 6곳이 많이 말한 상품과 늘 묻는 AI가 놓친 상품을 보고, 쇼핑몰에서 바로 찾기">
+<meta property="og:image" content="/og.png">
+<meta name="theme-color" content="#6426cf">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/icon.webp" type="image/webp">
+<link rel="stylesheet" href="/fonts/pretendard.css">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="hero">
+  <div class="bar">
+    <a class="brand" href="/">빨리사</a>
+    <a class="play" href="https://play.google.com/store/apps/details?id=com.bbang.rapidsa.assist" target="_blank" rel="noopener">앱 받기</a>
+  </div>
+  <div class="pitch">
+    <h1>뭘 살지 말만 하세요</h1>
+    <p>AI 6곳에 되풀이해 물은 답에서 많이 나온 상품과 늘 묻는 AI가 놓친 상품을 찾아, 쇼핑몰까지 데려다 드려요.</p>
+    <svg class="bunny" viewBox="0 0 240 200" aria-hidden="true">
+      <g class="ear"><path d="M78 118C46 84 38 22 60 9c23-13 47 45 46 100z" fill="#f6f0ff"/><path d="M81 104C62 78 55 36 64 27c11-9 27 32 29 72z" fill="#ffb0c4"/></g>
+      <g class="ear"><path d="M136 108c-2-54 22-111 45-99 23 13 16 75-18 109z" fill="#f6f0ff"/><path d="M149 99c1-40 17-81 28-72 9 9 2 52-17 78z" fill="#ffb0c4"/></g>
+      <clipPath id="face"><path d="M30 200c-4-62 36-104 91-104s95 42 91 104z"/></clipPath>
+      <path d="M30 200c-4-62 36-104 91-104s95 42 91 104z" fill="#f6f0ff"/>
+      <path clip-path="url(#face)" d="M150 90h80v110h-44c6-42-6-80-36-110z" fill="#ddcdfa"/>
+      <ellipse cx="88" cy="154" rx="9" ry="12" fill="#2b1250"/><ellipse cx="154" cy="154" rx="9" ry="12" fill="#2b1250"/>
+      <circle cx="91" cy="149" r="3.2" fill="#fff"/><circle cx="157" cy="149" r="3.2" fill="#fff"/>
+      <ellipse cx="66" cy="176" rx="13" ry="8" fill="#ffb0c4"/><ellipse cx="176" cy="176" rx="13" ry="8" fill="#ffb0c4"/>
+      <path d="M112 168h18l-9 9z" fill="#e8628a" stroke="#e8628a" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M121 178v6m0 0c-4 7-13 7-16 1m16-1c4 7 13 7 16 1" fill="none" stroke="#2b1250" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+  </div>
+  <form id="form" action="/" method="get" role="search">
+    <label for="q" class="sr">찾는 상품을 평소 말하듯 적어 주세요</label>
+    <div class="field">
+      <input id="q" name="q" type="search" value="" maxlength="200" autocomplete="off" enterkeyhint="search" placeholder="예: 싼 생수 추천해줘">
+      <button type="button" id="mic" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6.5-3.5a6.5 6.5 0 0 1-13 0M12 18v3.5"/></svg><span>말하기</span></button>
+    </div>
+    <div class="run">
+      <label class="shop"><span class="sr">쇼핑몰</span>
+        <select id="shop" name="shop"><option>쿠팡</option><option>네이버몰</option><option>11번가</option><option>G마켓</option><option>옥션</option><option>SSG</option><option>롯데ON</option><option>웹검색</option></select>
+      </label>
+      <button type="submit">찾기</button>
+    </div>
+  </form>
+  <div id="wishes" role="group" aria-label="조건 넣기" hidden></div>
+  <nav class="tries" aria-label="예시로 해 보기">
+    <a class="ask" href="/?q=%EB%AC%BC%EB%A7%9B%20%EC%A2%8B%EC%9D%80%20%EC%83%9D%EC%88%98%202L%206%EA%B0%9C%20%EC%B6%94%EC%B2%9C%ED%95%B4%EC%A4%98">물맛 좋은 생수 2L 6개 추천해줘</a>
+    <a class="ask" href="/?q=%EB%94%94%EC%B9%B4%ED%8E%98%EC%9D%B8%20%EC%BB%A4%ED%94%BC%20%EB%AD%90%EA%B0%80%20%EC%A2%8B%EC%95%84%3F">디카페인 커피 뭐가 좋아?</a>
+    <a class="ask" href="/?q=%EC%BF%A0%ED%8C%A1%EC%97%90%EC%84%9C%20%EC%8C%80%2020kg%20%EC%B0%BE%EC%95%84%EC%A4%98">쿠팡에서 쌀 20kg 찾아줘</a>
+    <a class="ask" href="/?q=%EC%A0%9C%EC%9D%BC%20%EC%8B%BC%20%EB%9F%AC%EB%8B%9D%ED%99%94%20%EC%B6%94%EC%B2%9C%ED%95%B4%EC%A4%98">제일 싼 러닝화 추천해줘</a>
+  </nav>
+  <p id="status" role="status"></p>
+</header>
+<main>
+  <section id="recent" hidden><h2>최근에 찾은 것</h2><ul></ul><button type="button">기록 지우기</button></section>
+  <div id="answer"></div>
+</main>
+<footer>
+  <p>빨리사는 물건을 팔지 않고 쇼핑몰 검색 화면까지 데려다 드려요. 광고비를 받고 순서를 바꾸지 않아요.</p>
+  <p>적은 말은 추천을 찾는 데만 쓰고 저장하지 않아요. 모르는 상품 이름은 GenRank.com에 물어봐요. 최근에 찾은 것은 이 기기에만 남아요.</p>
+  <p><a href="https://rapidsa-tutorial.gobek1234-lab.workers.dev/">앱 사용 안내</a> <a href="https://rapidsa-public-pages.gobek1234-lab.workers.dev/privacy/">개인정보 처리방침</a></p>
+</footer>
+</body>
+</html>
