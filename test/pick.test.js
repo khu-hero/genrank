@@ -203,6 +203,8 @@ test('늘 묻는 AI가 놓친 이름을 고른다', () => {
   const items = [{ name: 'A', n: [3, 1, 0] }, { name: 'B', n: [0, 4, 3] }, { name: 'C', n: [0, 1, 1] }, { name: 'D', n: [0, 0, 4] }];
   const got = onlyAsked({ ais, items }, 0);
   assert.deepEqual([got.first.name, got.missed.name, got.by], ['A', 'B', 1]);
+  const near = [{ name: '나이키 페가수스42', n: [2, 0, 0] }, { name: '나이키 페가수스 시리즈', n: [0, 4, 2] }].map((x) => ({ ...x, n: ais.map((_, k) => x.n[k] ?? 0) }));
+  assert.equal(onlyAsked({ ais, items: near }, 0).missed, null); // 이름이 겹치면 놓쳤다고 하지 않는다
   assert.equal(onlyAsked({ ais, items }, 1).missed, null); // D는 한 곳만 말했으니 놓쳤다고 하지 않는다
 });
 test('한두 번만 물은 질문에서는 놓쳤다고 말하지 않는다', () => {
@@ -211,3 +213,23 @@ test('한두 번만 물은 질문에서는 놓쳤다고 말하지 않는다', ()
   assert.doesNotMatch(show(1), /놓친/);
 });
 test('범위를 나타내는 물결표는 남긴다', () => { assert.equal(plain('모가 5,000~12,000개, ~~옛값~~ **새값**'), '모가 5,000~12,000개, 옛값 새값'); });
+
+test('이 AI만 쓰면 놓치는 상품: 주소마다 제목과 출처가 있고, 놓친 상품이 첫 HTML에 있다', async () => {
+  const gpt = await (await open('/only/gpt')).text(), naver = await (await open('/only/naver-briefing')).text();
+  assert.match(gpt, /<title>GPT만 쓰면 놓치는 상품 \| 빨리사<\/title>/);
+  assert.match(gpt, /질문 2개 가운데 2개에서 놓쳤어요/);
+  assert.match(gpt, /스파클 생수[\s\S]*네이버 브리핑은 4번 중 4번 말했어요[\s\S]*노브랜드 미네랄워터/);
+  assert.match(gpt.replace(/<[^>]+>/g, ''), /출처: GenRank\.com/);
+  assert.match(naver, /질문 2개 가운데 1개에서 놓쳤어요/);
+  assert.match(naver, /놓친 상품이 없는 질문/);
+  assert.match(gpt, /GPT가 한 번도 말하지 않은 상품/);
+  assert.match(naver, /네이버 브리핑이 한 번도 말하지 않은 상품/);
+  assert.equal((await open('/only/none')).status, 302);
+});
+test('저장된 답이 없으면 뒤에서 6개까지만 받는다', async () => {
+  const w = world(), waits = [];
+  const env = { ...SITE, GENRANK_API_KEY: 'k' };
+  await worker.fetch(new Request('https://x.test/only/claude'), env, { waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+  assert.ok(w.calls.length > 0 && w.calls.length <= 6);
+});

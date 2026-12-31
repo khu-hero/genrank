@@ -1,6 +1,6 @@
 import SEED from '../data/seed.json' with { type: 'json' };
 import { parse } from '../public/parse.js';
-import { metaOf, pathOf, renderAnswer, titleOf } from '../public/render.js';
+import { ONLY, gatherMissed, iga, metaOf, onlyMeta, pathOf, renderAnswer, renderOnly, titleOf } from '../public/render.js';
 import { ApiError, expectedWeek, loadQuestions, loadResult, searchNames } from './genrank.js';
 import { CATEGORIES } from './lexicon.js';
 import { findCategory, findQuestion } from './match.js';
@@ -165,9 +165,55 @@ async function page(request, env, url, ctx, ip, fixed) {
   return new Response(request.method === 'HEAD' ? null : html, { headers: htmlHeaders(error) });
 }
 
+/** "이 AI만 쓰면 놓치는 상품"에 쓰는 질문. 4주 동안 매주 물은 것으로 골랐다. */
+const COMMON = [
+  ['food-water', 'food-water-transactional-general', '생수'], ['food-water', 'food-water-best-general', '생수'],
+  ['food-coffee', 'food-coffee-best-capsule-coffee', '캡슐커피'], ['food-coffee', 'food-coffee-best-bean-coffee', '원두'], ['food-coffee', 'food-coffee-best-instant-coffee', '스틱커피'],
+  ['beauty-skincare', 'beauty-skincare-best-general-4', '화장품'], ['beauty-skincare', 'skincare-products-sensitive-skin-ko', '스킨케어'],
+  ['electronics-audio', 'electronics-audio-best-general-2', '이어폰'], ['electronics-audio', 'noise-cancelling-headphones-available-ko', '헤드폰'],
+  ['pets-dog-food', 'budget-friendly-dog-food-brands-ko', '강아지사료'],
+  ['sports-running', 'running-shoes-beginners-ko', '러닝화'], ['sports-running', 'running-shoes-offer-value-money-ko', '러닝화'],
+].map(([key, slug, noun]) => ({ key: `products-${key}`, slug, noun }));
+
+/** 저장된 답만 바로 보여 주고, 없거나 오래된 것은 뒤에서 차례로 받는다. 한 번에 6개까지. */
+async function commonPicks(env, ctx) {
+  const list = [], need = [];
+  for (const q of COMMON) {
+    const k = `pick:${q.slug}`, pick = (await read(k, env)) ?? SEED.picks[q.slug];
+    if (pick) list.push({ ...q, pick });
+    if ((!pick || !isFresh(pick)) && Date.now() - (tried.get(k) ?? 0) > RETRY_MS) need.push([k, q.slug]);
+  }
+  if (env.GENRANK_API_KEY && need.length) ctx.waitUntil((async () => {
+    for (const [k, slug] of need.slice(0, 6)) {
+      tried.set(k, Date.now());
+      try { await fill(k, PICK_TTL, env, async () => buildPick(await loadResult(slug, env.GENRANK_API_KEY))); } catch (e) { console.error(k, e.message); }
+    }
+  })());
+  return list;
+}
+
+async function onlyPage(request, env, url, ctx, label) {
+  const shop = url.searchParams.get('shop') ?? '쿠팡', list = await commonPicks(env, ctx);
+  const { title, description } = onlyMeta(label, gatherMissed(label, list));
+  let html = await (await env.ASSETS.fetch(new URL('/', url.origin))).text();
+  const put = (from, to) => { html = html.replace(from, () => to); };
+  put('<body>', '<body class="only">');
+  put(/<h1>.*?<\/h1>\s*<p>.*?<\/p>/s, `<h1>${esc(label)}만 쓰면<br>놓치는 상품</h1>
+    <p>같은 질문을 되풀이해 물었을 때 ${esc(label)}${iga(label)} 한 번도 말하지 않은 상품을 모았어요. 다른 AI들은 되풀이해 말한 이름이에요. 평소에 묻는 AI를 눌러 보세요.</p>
+    <nav class="ais" aria-label="평소에 묻는 AI">${Object.entries(ONLY).map(([name, slug]) => `<a href="/only/${slug}?shop=${encodeURIComponent(shop)}"${name === label ? ' aria-current="page"' : ''}>${esc(name)}</a>`).join('')}</nav>`);
+  put('href="/only/gpt">내 AI가 놓친 상품', 'href="/">상품 찾기');
+  put('<div id="answer"></div>', `<div id="answer">${renderOnly(label, list, shop)}</div>`);
+  put(/<title>.*?<\/title>/, `<title>${esc(title)} | 빨리사</title>\n<link rel="canonical" href="${esc(url.origin)}/only/${ONLY[label]}">`);
+  put(/property="og:title" content="[^"]*"/, `property="og:title" content="${esc(title)}"`);
+  put(/name="description" content="[^"]*"/, `name="description" content="${esc(description)}"`);
+  put(/property="og:description" content="[^"]*"/, `property="og:description" content="${esc(description)}"`);
+  put('content="/og.png"', `content="${esc(url.origin)}/og/only-${ONLY[label]}.png"`);
+  return new Response(request.method === 'HEAD' ? null : html, { headers: { ...htmlHeaders(), 'Cache-Control': list.length < COMMON.length ? 'no-store' : 'public, max-age=300' } });
+}
+
 /** 검색엔진에 알릴 주소: 저장해 둔 질문만 넣어 API 한도를 지킨다. */
 function sitemap(origin) {
-  const paths = ['/', ...Object.entries(SEED.questions).flatMap(([key, list]) => [pathOf(key), ...list.map((q) => pathOf(key, q.slug))])];
+  const paths = ['/', ...Object.values(ONLY).map((x) => `/only/${x}`), ...Object.entries(SEED.questions).flatMap(([key, list]) => [pathOf(key), ...list.map((q) => pathOf(key, q.slug))])];
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.map((x) => `<url><loc>${esc(origin + x)}</loc></url>`).join('\n')}\n</urlset>\n`;
 }
 
@@ -191,7 +237,9 @@ export default {
     if (at && CATEGORIES.has(`products-${at[1]}`)) {
       return page(request, env, url, ctx, ip, { key: `products-${at[1]}`, slug: at[2] ?? null });
     }
-    if (url.pathname.startsWith('/p/')) return Response.redirect(`${url.origin}/`, 302);
+    const only = Object.entries(ONLY).find(([, slug]) => url.pathname === `/only/${slug}`);
+    if (only) return onlyPage(request, env, url, ctx, only[0]);
+    if (/^\/(?:p|only)\//.test(url.pathname)) return Response.redirect(`${url.origin}/`, 302);
     return env.ASSETS.fetch(request);
   },
 };

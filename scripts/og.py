@@ -9,6 +9,16 @@ base = Image.open(root / 'og.png').convert('RGB')
 bg, ink = base.getpixel((40, 300)), (29, 20, 41)
 heavy, semi = sys.argv[1:3]
 (root / 'og').mkdir(exist_ok=True)
+for slug, name in {'gpt': 'GPT', 'claude': 'Claude', 'gemini': 'Gemini', 'google-ai': '구글 AI', 'naver-briefing': '네이버 브리핑', 'naver-ai-tab': '네이버 AI탭'}.items():
+    im = base.copy(); d = ImageDraw.Draw(im)
+    d.rectangle([0, 100, 1200, 630], fill=bg)
+    im.paste(base.crop((845, 110, 1100, 374)).resize((459, 475), Image.LANCZOS), (720, 155))
+    size = 88
+    while d.textlength(f'{name}만 쓰면', font=ImageFont.truetype(heavy, size)) > 640: size -= 2
+    f = ImageFont.truetype(heavy, size)
+    d.text((70, 190), f'{name}만 쓰면', font=f, fill='white'); d.text((70, 300), '놓치는 상품', font=f, fill='white')
+    d.text((72, 430), '다른 AI들은 되풀이해 말했어요.', font=ImageFont.truetype(semi, 32), fill='white')
+    im.quantize(64, dither=Image.Dither.NONE).save(root / 'og' / f'only-{slug}.png', optimize=True)
 for key, noun in json.load(sys.stdin):
     im = base.copy(); d = ImageDraw.Draw(im)
     d.rectangle([60, 110, 840, 340], fill=bg)      # 제목 자리

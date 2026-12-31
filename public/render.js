@@ -19,6 +19,7 @@ const day = (w) => { const [, m, d] = w.split('-'); return `${+m}월 ${+d}일`; 
 const closed = (s) => { const c = s.charCodeAt(s.length - 1); return c >= 0xac00 && c <= 0xd7a3 ? (c - 0xac00) % 28 > 0 : /[013678LMNR]$/.test(s); };
 const eul = (s) => (closed(s) ? '을' : '를');
 const eun = (s) => (closed(s) ? '은' : '는');
+export const iga = (s) => (closed(s) ? '이' : '가');
 
 /** 질문 주소의 제목과 설명. 그 질문의 답에서 만든다. */
 export function metaOf(pick) {
@@ -45,6 +46,8 @@ const SHORT = { '구글 AI': '구글', '네이버 브리핑': '브리핑', '네�
 /** 물어본 횟수 가운데 말한 횟수만큼 채운 막대 */
 const meter = (n, tries) => `<svg class="meter" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="${tries ? Math.round((n / tries) * 100) : 0}" height="10"/></svg>`;
 const spoken = (x, a, i) => `<span class="sr">${x.n[i] ? ` ${a.tries}번 중 ${x.n[i]}번 말함` : ' 말하지 않음'}</span>`;
+/** AI 이름 → /only/ 뒤에 붙는 주소 */
+export const ONLY = { GPT: 'gpt', Claude: 'claude', Gemini: 'gemini', '구글 AI': 'google-ai', '네이버 브리핑': 'naver-briefing', '네이버 AI탭': 'naver-ai-tab' };
 const quote = (x, pick) => x.why.slice(0, 1).map((w) => `<blockquote><p>${esc(w.s)}</p><cite>${esc(pick.ais[w.a].label)}의 답변에서</cite></blockquote>`).join('');
 function count(x, pick) {
   const said = x.n.filter(Boolean).length, all = pick.ais.length;
@@ -68,11 +71,15 @@ ${find(x, pick, p, shop)}${spec ? `<p class="spec">${esc(spec)} 조건까지 넣
 /**
  * AI 한 곳에만 물었을 때 먼저 보는 이름과 놓치는 이름.
  * 놓친 이름: 그 AI는 한 번도 말하지 않았는데 다른 AI 두 곳 이상이 말했고, 그중 한 곳은 물을 때마다 절반 넘게 말한 이름.
+ * "페가수스42"를 말했는데 "페가수스 시리즈"를 놓쳤다고 하지 않도록, 그 AI가 말한 이름과 겹치는 이름은 뺀다.
  */
+const core = (s) => s.toLowerCase().replace(/시리즈|[^\p{L}\p{N}]+/gu, '');
+const alike = (a, b) => { const x = core(a), y = core(b); return Boolean(x && y) && (x.includes(y) || y.includes(x)); };
 export function onlyAsked(pick, i) {
   const { items, ais } = pick;
   const first = items.filter((x) => x.n[i] > 0).sort((a, b) => b.n[i] - a.n[i])[0] ?? null; // 같으면 말한 AI가 많은 순서 그대로
-  const missed = items.filter((x) => !x.n[i] && x.n.filter(Boolean).length > 1 && x.n.some((n, a) => n > ais[a].tries / 2)).sort((a, b) => sum(b.n) - sum(a.n))[0] ?? null;
+  const said = items.filter((x) => x.n[i]);
+  const missed = items.filter((x) => !x.n[i] && !said.some((y) => alike(x.name, y.name)) && x.n.filter(Boolean).length > 1 && x.n.some((n, a) => n > ais[a].tries / 2)).sort((a, b) => sum(b.n) - sum(a.n))[0] ?? null;
   const by = missed ? missed.n.indexOf(Math.max(...missed.n)) : -1;
   return { first, missed, by };
 }
@@ -85,17 +92,19 @@ function mine(pick, p, shop) {
   const say = (x, a) => {
     if (!x.first) return `<p><b>${esc(a.label)}</b>${eun(a.label)} 위에 나온 이름을 하나도 말하지 않았어요.</p>`;
     const saw = `<p><b>${esc(a.label)}</b>에게만 물었다면 <b>${esc(x.first.name)}</b>부터 봤을 거예요.</p>`;
-    if (!x.missed) return `${saw}<p>여기 나온 이름 가운데 다른 AI들이 되풀이해 말한 이름은 빠짐없이 말했어요.</p>`;
+    const all = ONLY[a.label] ? `<p class="toonly"><a href="/only/${ONLY[a.label]}?shop=${encodeURIComponent(shop)}">${esc(a.label)}만 쓰면 놓치는 상품 모두 보기</a></p>` : '';
+    if (!x.missed) return `${saw}<p>여기 나온 이름 가운데 다른 AI들이 되풀이해 말한 이름은 놓치지 않았어요.</p>${all}`;
     const w = pick.ais[x.by];
-    return `${saw}<p>대신 <b>${esc(x.missed.name)}</b>${eun(x.missed.name)} 놓쳤을 거예요. ${esc(a.label)}${eun(a.label)} ${a.tries}번 물어도 말하지 않았는데, ${esc(w.label)}${eun(w.label)} ${w.tries}번 중 ${x.missed.n[x.by]}번 말했어요.</p>${go(shop, shopQuery(x.missed.name, pick.noun, p), `${x.missed.name} 찾아보기`, x.missed.name)}`;
+    return `${saw}<p>대신 <b>${esc(x.missed.name)}</b>${eun(x.missed.name)} 놓쳤을 거예요. ${esc(a.label)}${eun(a.label)} ${a.tries}번 물어도 말하지 않았는데, ${esc(w.label)}${eun(w.label)} ${w.tries}번 중 ${x.missed.n[x.by]}번 말했어요.</p>${go(shop, shopQuery(x.missed.name, pick.noun, p), `${x.missed.name} 찾아보기`, x.missed.name)}${all}`;
   };
   return `<section class="mine"><h3>늘 묻는 AI가 놓친 이름</h3><p>평소에 어디에 물어보세요?</p>
 <div class="who" role="group" aria-label="평소에 묻는 AI">${pick.ais.map((a, i) => `<button type="button" data-who="${i}" aria-pressed="${i === start}">${esc(a.label)}</button>`).join('')}</div>
 <div aria-live="polite">${all.map((x, i) => `<div data-ai="${i}"${i === start ? '' : ' hidden'}>${say(x, pick.ais[i])}</div>`).join('')}</div></section>`;
 }
 
+const cells = (x, pick) => `<ul class="cells">${pick.ais.map((a, i) => `<li${x.n[i] ? ' class="on"' : ''}>${meter(x.n[i], a.tries)}${esc(SHORT[a.label] ?? a.label)}${spoken(x, a, i)}</li>`).join('')}</ul>`;
 const row = (x, pick, p, shop) => `<li><div><h3>${named(x)}</h3>${quote(x, pick)}</div>
-<div>${count(x, pick)}<ul class="cells">${pick.ais.map((a, i) => `<li${x.n[i] ? ' class="on"' : ''}>${meter(x.n[i], a.tries)}${esc(SHORT[a.label] ?? a.label)}${spoken(x, a, i)}</li>`).join('')}</ul></div>
+<div>${count(x, pick)}${cells(x, pick)}</div>
 ${find(x, pick, p, shop)}</li>`;
 
 function renderPick(p, shop, pick) {
@@ -145,3 +154,45 @@ export function renderAnswer({ p, shop, pick, error, example }) {
   }
   return `${renderDirect(p, shop)}${pick?.found ? `<section class="also">${renderPick(p, shop, pick)}</section>` : error ? `<p class="or">${esc(error)}</p>` : ''}`;
 }
+
+/**
+ * 한 AI가 놓친 상품을 여러 질문에서 모은다. list는 [{ key, noun, pick }].
+ * 네 번 가까이 되풀이해 물은 질문만 쓴다.
+ */
+export function gatherMissed(label, list) {
+  const rows = [], none = [];
+  for (const { key, noun, pick } of list) {
+    const i = pick.ais.findIndex((a) => a.label === label);
+    if (i < 0 || !pick.question || Math.min(...pick.ais.map((a) => a.tries)) < 3) continue;
+    const { first, missed, by } = onlyAsked(pick, i);
+    if (missed) rows.push({ key, noun, pick, first, missed, by }); else none.push({ key, noun, pick });
+  }
+  rows.sort((a, b) => sum(b.missed.n) - sum(a.missed.n));
+  return { rows, none, total: rows.length + none.length };
+}
+
+export function renderOnly(label, list, shop) {
+  shop = clean(shop);
+  const { rows, none, total } = gatherMissed(label, list);
+  if (!total) return '<h2 tabindex="-1">자료를 모으고 있어요</h2><p class="note">잠시 뒤 다시 열어 주세요.</p>';
+  const weeks = list.map((x) => x.pick), from = weeks.map((x) => x.from).sort()[0], to = weeks.map((x) => x.to).sort().at(-1);
+  const ask = ({ key, pick }) => `<a class="asked-as" href="${pathOf(key, pick.question.slug)}?shop=${encodeURIComponent(shop)}">${esc(pick.question.text)}</a>`;
+  const item = (r) => {
+    const p = { spec: '', count: '' }, w = r.pick.ais[r.by];
+    return `<li><div>${ask(r)}<h3>${named(r.missed)}</h3>
+<p>${esc(w.label)}${eun(w.label)} ${w.tries}번 중 ${r.missed.n[r.by]}번 말했어요.${r.first ? ` ${esc(label)}${eun(label)} 대신 <b>${esc(r.first.name)}</b>${eul(r.first.name)} 말했어요.` : ''}</p>
+<p class="from">출처: ${out(origin('q', r.pick.question.slug), 'GenRank.com')}</p></div>
+<div>${cells(r.missed, r.pick)}</div>
+${go(shop, shopQuery(r.missed.name, r.noun, p), `${shopName(shop)}에서 찾기`, r.missed.name)}</li>`;
+  };
+  return `<div class="head"><div><h2 tabindex="-1">질문 ${total}개 가운데 ${rows.length}개에서 놓쳤어요</h2>
+<p class="from">출처: GenRank.com, 측정 주 ${day(from)}부터 ${day(to)}까지. 막대는 물어본 횟수 가운데 그 이름을 말한 횟수예요.</p></div></div>
+<ol class="list only-list">${rows.map(item).join('')}</ol>
+${none.length ? `<section class="none"><h3>놓친 상품이 없는 질문</h3><div>${none.map(ask).join('')}</div></section>` : ''}
+<p class="source">놓친 상품은 ${esc(label)}${iga(label)} 한 번도 말하지 않았고, 다른 AI 두 곳 이상이 말했으며, 그중 한 곳은 물을 때마다 절반 넘게 말한 이름이에요. ${esc(label)}${iga(label)} 말한 상품과 이름이 겹치면 뺐어요. 많이 말했다고 더 좋거나 싼 상품은 아니에요.</p>`;
+}
+
+export const onlyMeta = (label, { rows, total }) => ({
+  title: `${label}만 쓰면 놓치는 상품`,
+  description: `${label}에게 되풀이해 물어도 말하지 않았지만 다른 AI들은 말한 상품. 질문 ${total}개 가운데 ${rows.length}개에서 놓쳤어요${rows.length ? `: ${rows.slice(0, 3).map((r) => r.missed.name).join(', ')}` : ''}. 출처: GenRank.com`,
+});
