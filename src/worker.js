@@ -2,11 +2,11 @@
 import { parse } from '../public/parse.js';
 import { WHO } from '../public/view.js';
 import SEED from '../data/seed.json' with { type: 'json' };
-import { searchNames } from './genrank.js';
+import { expectedWeek, searchNames } from './genrank.js';
 import { CATEGORIES } from './lexicon.js';
 import { findCategory, findQuestion } from './match.js';
-import { callPage, html, memoPage, noticePage } from './pages.js';
-import { CORNERS, CORNER_QUESTIONS, buildShelf, hardest, pairsOf, tally } from './shelf.js';
+import { callPage, emptyPage, errorPage, explain, html, memoPage, noticePage, slowPage } from './pages.js';
+import { CORNERS, CORNER_QUESTIONS, buildShelf, hardest, tally } from './shelf.js';
 import { LIST_TTL, allow, fill, pickOf, questionsOf, read, refreshWeek, savedPick } from './store.js';
 import { trouble } from '../public/ear.js';
 
@@ -58,14 +58,6 @@ async function recommend(want, slug, env, ip, ctx) {
   };
 }
 
-const MESSAGE = {
-  QUOTA_EXCEEDED: '오늘 새로 물어볼 수 있는 양을 다 썼어요. 아래 코너는 그대로 쓸 수 있어요.',
-  TOO_MANY: '잠깐 사이에 많이 물어보셨어요. 1분 뒤에 다시 눌러 주세요.',
-  RATE_LIMITED: '지금 많은 분이 묻고 있어요. 1분 뒤에 다시 눌러 주세요.',
-  OFFLINE: 'GenRank.com과 이어지지 않아요. 아래 코너는 저장해 둔 자료로 그대로 쓸 수 있어요.',
-  SLOW: 'GenRank.com의 대답이 늦어지고 있어요. 잠시 뒤 다시 눌러 주세요.',
-};
-const explain = (e) => MESSAGE[e.code] ?? 'AI 추천을 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.';
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': status === 200 ? 'public, max-age=600' : 'no-store' } });
 const text = (body, type, age = 3600) => new Response(body, { headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': `public, max-age=${age}` } });
 
@@ -80,9 +72,7 @@ async function market(env, ctx) {
     return { ...c, picks, shelf: withHref(buildShelf(picks), c.category) };
   }));
   const ready = all.filter((c) => c.shelf.length);
-  const worst = ready.map((c) => ({ c, p: pairsOf(c.shelf)[0] })).filter((w) => w.p).sort((a, b) => a.p.gap - b.p.gap).slice(0, 6)
-    .map(({ c, p }) => ({ noun: c.noun, call: p.call, heard: p.trouble.heard, href: p.href }));
-  return { corners: all.map((c) => ({ id: c.id, noun: c.noun, total: c.shelf.length, bad: c.shelf.filter((x) => x.trouble).length })), tally: tally(ready), worst };
+  return { corners: all.map((c) => ({ id: c.id, noun: c.noun, total: c.shelf.length, bad: c.shelf.filter((x) => x.trouble).length })), tally: tally(ready) };
 }
 
 /** 오래 걸리면 null. 읽던 일은 뒤에서 끝까지 한다. */
@@ -96,7 +86,7 @@ async function call(ask, { corner, slug = null, brand = null, kind }) {
   const { env, ctx, ip, url, head } = ask, origin = url.origin;
   const base = kind === 'home' ? '/' : slug ? pathOf(corner.category, slug) : `/corner/${corner.id}`;
   const said = (url.searchParams.get('say') ?? '').replace(/[<>"]/g, '').trim().slice(0, 24);
-  const shops = await market(env, ctx);
+  const shops = await market(env, ctx), notice = { origin, path: base, corners: shops.corners, noun: corner.noun };
   let picks;
   try {
     // 이 화면에 꼭 있어야 하는 답은 없으면 지금 읽고, 같은 코너의 다른 질문은 저장된 것만 쓴다.
@@ -104,12 +94,12 @@ async function call(ask, { corner, slug = null, brand = null, kind }) {
     picks = await within(Promise.all(corner.slugs.map((s) => (s === need ? pickOf(s, env, ip, ctx) : savedPick(s, env, ctx)))), ctx);
   } catch (e) {
     console.error(e.message);
-    return html(noticePage({ origin, path: base, title: '진열대를 아직 못 채웠어요', text: explain(e), corners: shops.corners, noun: corner.noun }), { status: 503, keep: false, head });
+    return html(errorPage(notice, e), { status: 503, keep: false, head });
   }
-  if (!picks) return html(noticePage({ origin, path: base, title: `${corner.noun} 코너로 가는 중이에요`, text: 'AI들이 추천한 이름을 처음 받아 오고 있어요. 몇 초 뒤에 저절로 열려요.', corners: shops.corners, wait: 4 }), { keep: false, head });
+  if (!picks) return html(slowPage(notice), { keep: false, head });
   picks = picks.filter(Boolean);
   const shelf = withHref(buildShelf(picks), corner.category), listed = slug ? shelf.filter((x) => x.questions.includes(slug)) : shelf;
-  if (!listed.length) return html(noticePage({ origin, path: base, title: '여기는 부를 이름이 없어요', text: '이번 주 AI 답에 상품 이름이 나오지 않은 질문이에요. 다른 코너를 골라 주세요.', corners: shops.corners }), { keep: false, head });
+  if (!listed.length) return html(emptyPage(notice), { keep: false, head });
   let item = brand ? listed.find((x) => x.slug === brand) : hardest(listed);
   if (brand && !item) return Response.redirect(origin + base, 302);
   if (said) {
@@ -121,10 +111,11 @@ async function call(ask, { corner, slug = null, brand = null, kind }) {
     asks: picks.reduce((n, p) => n + p.ais.reduce((a, x) => a + x.tries, 0), 0), ais: Math.max(...picks.map((p) => p.ais.length)),
     from: picks.map((p) => p.from).sort()[0], to: picks.map((p) => p.to).sort().at(-1),
   };
+  data.stale = data.to < expectedWeek(new Date()); // 새 주 측정이 나왔는데 아직 지난주 것을 보여 주는 중
   const list = (await read(`list:products-${corner.category}`, env)) ?? SEED.questions[`products-${corner.category}`] ?? [];
   return html(callPage({
     origin, base, slug, corner, item, shelf, listed, data, said, kind: brand || said ? 'name' : kind, path: brand ? pathOf(corner.category, slug, brand) : base, ...shops,
-    others: kind === 'home' ? [] : list.filter((q) => q.slug !== slug).slice(0, 8).map((q) => ({ text: q.text, href: pathOf(corner.category, q.slug) })),
+    others: list.filter((q) => q.slug !== slug).slice(0, 8).map((q) => ({ text: q.text, href: pathOf(corner.category, q.slug) })),
   }), { head });
 }
 
@@ -159,7 +150,7 @@ async function route(ask) {
   if (path === '/') {
     const q = (url.searchParams.get('q') ?? '').slice(0, 100).trim();
     if (!q) return call(ask, { corner: CORNERS[0], kind: 'home' });
-    const miss = (title, t, status = 200) => html(noticePage({ origin: url.origin, path: '/', title, text: t, corners: CORNERS }), { status, keep: false, head });
+    const miss = (title, t, status = 200) => html(noticePage({ origin: url.origin, path: '/', title, text: t, corners: CORNERS, state: status === 503 ? '연결 안 됨' : undefined }), { status, keep: false, head });
     if (parse(q).blocked) return miss('찾을 수 없는 상품이에요', '다른 상품을 적어 주세요.', 400);
     try {
       const want = parse(q).want || q, near = CORNERS.find((c) => c.noun === want.replace(/\s/g, ''));

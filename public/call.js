@@ -19,7 +19,7 @@ function show(s, { paper = true } = {}) {
   $('#h1').innerHTML = s.h1; $('#h1').className = sizeOf(s);
   $('#mictext').textContent = `“${item.call}” 불러 주기`;
   if (paper) $('#paper').innerHTML = memo(s, who);
-  $('#verdict').innerHTML = verdict(s);
+  $('#verdict').innerHTML = verdict(s, item);
   $('#fix').innerHTML = fix(item, s, who, shop, data.noun);
   $('#proof').innerHTML = proof(item, shelf, s.t, data);
   $('#tags').innerHTML = tags(shelf.filter((x) => data.listed.includes(x.call)), shelf, place, item.call);
@@ -104,7 +104,7 @@ async function finish(fixed, caught, text, dictating) {
   const base = story(item, shelf, place, who);
   let s = base, note;
   if (fixed) {
-    s = caught && caught !== item ? story(item, shelf, place, who, caught) : { ...story(item, shelf, place, who, item), sign: now.sign };
+    s = caught && caught !== item ? story(item, shelf, place, who, caught) : { ...story(item, shelf, place, who, item), sign: now.sign, h1: now.h1, title: now.title };
     note = text ? `크롬 받아쓰기도 “${text}”라고 들었어요.` : '고친 말은 다른 이름과 헷갈릴 곳이 없어요.';
     if (caught && caught !== item) note = `크롬 받아쓰기가 “${text}”라고 들었어요. 또박또박 한 번 더 불러 보세요.`;
   } else if (caught) {
@@ -162,10 +162,11 @@ const list = () => keep.get('list', []);
 function add(button) {
   const mineNow = list().filter((x) => x.call !== item.call);
   mineNow.unshift({ call: item.call, slug: item.slug, q: item.q, href: item.href, noun: data.noun, line: now.sign.line, heard: now.t?.heard ?? null, at: new Date().toISOString().slice(0, 10) });
-  keep.set('list', mineNow.slice(0, 20)); button.textContent = '담았어요'; mine();
+  keep.set('list', mineNow.slice(0, 20)); button.textContent = '담았어요'; button.disabled = true; mine();
 }
 function mine() {
-  const have = list(), ul = $('#minelist');
+  const have = list(), ul = $('#minelist'), n = $('#minecount');
+  n.hidden = !have.length; n.textContent = have.length;
   $('#minenone').hidden = have.length > 0; $('#mineacts').hidden = !have.length;
   ul.replaceChildren(...have.map((x) => {
     const li = document.createElement('li'), a = Object.assign(document.createElement('a'), { href: x.href, textContent: x.call }), p = Object.assign(document.createElement('span'), { textContent: x.line }), b = Object.assign(document.createElement('button'), { type: 'button', textContent: '지우기' });
@@ -186,3 +187,16 @@ function news() {
 $('#who').value = who;
 if (who !== '엄마' || shop !== '쿠팡') show(now);
 mine(); news();
+
+// ── 휴대폰 아래쪽 단추: 지금 보고 있는 곳을 짚는다 ──
+const tabs = [...document.querySelectorAll('.tabs a')], seen = new Map();
+const watch = new IntersectionObserver((es) => {
+  for (const e of es) seen.set(e.target.id, e.isIntersecting);
+  const at = tabs.findLast((a) => seen.get(a.hash.slice(1)));
+  for (const a of tabs) if (a === at) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+}, { rootMargin: '-45% 0px -45% 0px' });
+for (const a of tabs) watch.observe($(a.hash));
+
+// ── 마트 안에서 인터넷이 끊겨도 지금 화면은 그대로 쓸 수 있다고 알린다 ──
+const net = () => { const p = $('#net'); p.hidden = navigator.onLine; p.textContent = navigator.onLine ? '' : '인터넷이 끊겼어요. 지금 보이는 이름은 그대로 불러 볼 수 있어요.'; };
+addEventListener('online', net); addEventListener('offline', net); net();

@@ -1,0 +1,14 @@
+/* 620px보다 넓은 화면에서만 읽는다. 기본은 style.css의 휴대폰 화면. */
+.live .tabs, .bar .here { display: none; } .bar nav { display: flex; gap: 8px; } .live footer { padding-bottom: 48px; }
+.acts .again { flex: 0 1 auto; } .acts > * { flex: 0 1 auto; } .place { max-width: 520px; }
+.risky { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; } .fine { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); column-gap: 32px; }
+.corners ul { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); column-gap: 32px; }
+.proof ul { display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; }
+
+@media (min-width: 940px) {
+  .bar { padding: 20px max(32px, calc(50vw - 570px)) 0; } .stage { padding: 32px max(32px, calc(50vw - 570px)) 64px; display: grid; grid-template-columns: 1.08fr 1fr; gap: 56px; align-items: start; }
+  .live:not(.letter, .notice) .talk { position: sticky; top: 24px; }
+  h1:not(.mid, .long) { font-size: clamp(60px, 6.5vw, 92px); } .result { margin-top: 16px; } .hand { font-size: 84px; line-height: 88px; } .ears dd { font-size: 34px; }
+  main > section { padding: 88px 20px 0; } main > .found { margin-top: 96px; padding: 80px 32px; }
+  .facts { display: grid; grid-template-columns: 420px 1fr; gap: 64px; align-items: center; margin-top: 32px; } .facts > div { margin: 0; } .why { display: grid; grid-template-columns: repeat(3, 1fr); column-gap: 32px; align-items: start; }
+}

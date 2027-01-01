@@ -68,10 +68,13 @@ export const pairsOf = (shelf) => shelf.filter((x) => x.trouble?.kind === 'sound
 
 /** 모든 코너를 더한 셈: 이름 수, 한 번에 통하는 이름 수, 까닭별 수, AI 답 수, 이름이 헷갈린다고 알린 답 수 */
 export function tally(corners) {
-  const t = { corners: corners.length, names: 0, clear: 0, sound: 0, front: 0, long: 0, answers: 0, warned: 0, from: null, to: null };
+  const t = { corners: corners.length, names: 0, clear: 0, sound: 0, front: 0, long: 0, answers: 0, warned: 0, from: null, to: null, why: { sound: [], front: [], long: [] } };
   for (const { shelf, picks } of corners) {
     t.names += shelf.length;
-    for (const x of shelf) t[x.trouble?.kind ?? 'clear']++;
+    for (const x of shelf) {
+      t[x.trouble?.kind ?? 'clear']++;
+      if (x.trouble) t.why[x.trouble.kind].push({ call: x.call, href: x.href, heard: x.trouble.heard, size: x.trouble.size }); // 화면에서 하나씩 펼쳐 보는 근거
+    }
     for (const p of picks) {
       t.answers += p.told?.all ?? 0; t.warned += p.told?.warned ?? 0;
       if (!t.from || p.from < t.from) t.from = p.from;

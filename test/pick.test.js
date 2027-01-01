@@ -276,3 +276,22 @@ test('받아쓰기 기능이 실제로 들은 것이 있으면 그 결과를 따
 });
 test('범위를 나타내는 물결표는 남긴다', () => { assert.equal(plain('모가 5,000~12,000개, ~~옛값~~ **새값**'), '모가 5,000~12,000개, 옛값 새값'); });
 
+
+test('상품마다 GenRank.com 페이지 링크가 바로 옆에 붙는다', async () => {
+  const body = await page('/'), rows = body.match(/<li><a class="pick"[\s\S]*?<\/li>/g);
+  assert.ok(rows.length >= 2);
+  for (const r of rows) assert.match(r, /class="cnt" href="https:\/\/www\.genrank\.com\/ko-kr\/(?:e|q)\/[^"]+"/);
+  assert.match(body, /다음 측정이 나오는|새 주 측정을 받아 오는 중/);
+});
+
+test('휴대폰 화면이 기본이고 넓은 화면의 모양은 따로 읽는다', async () => {
+  const body = await page('/');
+  assert.match(body, /<meta name="viewport" content="width=device-width/);
+  assert.match(body, /href="\/style\.css"><link rel="stylesheet" href="\/wide\.css" media="\(min-width: 620px\)"/);
+  for (const id of ['call', 'shelf', 'corners', 'mine']) { assert.ok(body.includes(`href="#${id}"`), id); assert.ok(body.includes(`id="${id}"`), id); }
+});
+
+test('안 통하는 이름은 까닭마다 하나씩 펼쳐 볼 수 있고 수가 맞는다', async () => {
+  const body = await page('/'), why = body.slice(body.indexOf('class="why"'), body.indexOf('class="proof"'));
+  for (const [, n, list] of why.matchAll(/<summary>[^<]+<b>(\d+)<\/b><\/summary><ul>([\s\S]*?)<\/ul>/g)) assert.equal(list.match(/<li>/g).length, +n);
+});
