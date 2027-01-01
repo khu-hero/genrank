@@ -1,77 +1,17 @@
-import SEED from '../data/seed.json' with { type: 'json' };
+// 주소를 받아 알맞은 화면이나 자료를 돌려준다. 화면은 pages.js, 저장과 갱신은 store.js, 진열대 계산은 shelf.js.
 import { parse } from '../public/parse.js';
-import { ONLY, gatherMissed, iga, metaOf, onlyMeta, pathOf, renderAnswer, renderOnly, titleOf } from '../public/render.js';
-import { ApiError, expectedWeek, loadQuestions, loadResult, searchNames } from './genrank.js';
+import { WHO } from '../public/view.js';
+import SEED from '../data/seed.json' with { type: 'json' };
+import { searchNames } from './genrank.js';
 import { CATEGORIES } from './lexicon.js';
 import { findCategory, findQuestion } from './match.js';
-import { buildPick } from './pick.js';
+import { callPage, html, memoPage, noticePage } from './pages.js';
+import { CORNERS, CORNER_QUESTIONS, buildShelf, hardest, pairsOf, tally } from './shelf.js';
+import { LIST_TTL, allow, fill, pickOf, questionsOf, read, refreshWeek, savedPick } from './store.js';
+import { trouble } from '../public/ear.js';
 
-const EXAMPLE = '쿠팡에서 가성비 좋은 생수 2L 12개 추천해줘';
-const LIST_TTL = 14 * 86400, PICK_TTL = 60 * 86400;
-const RETRY_MS = 30 * 60e3;
-
-const memory = new Map();  // KV와 같은 키 → 값
-const loading = new Map(); // 같은 자료를 동시에 두 번 읽지 않게
 const unknown = new Set(); // GenRank에도 없던 말
-const tried = new Map();   // 새 주 자료를 마지막으로 찾아본 시각
-
-// GenRank 브랜드 주소(slug)를 담지 않던 때 저장한 자료도 다시 읽는다.
-const isFresh = (pick) => pick.week >= expectedWeek(new Date()) && pick.items.every((x) => 'slug' in x);
-
-async function read(k, env) {
-  if (memory.has(k)) return memory.get(k);
-  const v = await env.STORE?.get(k, 'json').catch(() => null);
-  if (v) memory.set(k, v);
-  return v ?? null;
-}
-function fill(k, ttl, env, load) {
-  if (!loading.has(k)) {
-    loading.set(k, load().then(async (v) => {
-      memory.set(k, v);
-      await env.STORE?.put(k, JSON.stringify(v), { expirationTtl: ttl }).catch(() => {});
-      return v;
-    }).finally(() => loading.delete(k)));
-  }
-  return loading.get(k);
-}
-
-/** GenRank API를 새로 부르기 전에만 센다. 저장된 자료는 얼마든지 볼 수 있다. */
-async function allow(env, ip) {
-  if (env.LIMIT && !(await env.LIMIT.limit({ key: ip })).success) throw new ApiError(429, 'TOO_MANY');
-}
-
-async function questionsOf(key, env, ip) {
-  const k = `list:${key}`;
-  const have = await read(k, env);
-  if (have) return have;
-  try {
-    if (env.GENRANK_API_KEY) await allow(env, ip);
-    return await fill(k, LIST_TTL, env, () => loadQuestions(key, env.GENRANK_API_KEY));
-  } catch (e) {
-    if (SEED.questions[key]) return SEED.questions[key];
-    throw e;
-  }
-}
-
-async function pickOf(key, question, env, ip, ctx) {
-  const k = `pick:${question.slug}`;
-  const load = () => fill(k, PICK_TTL, env, async () => buildPick(await loadResult(question.slug, env.GENRANK_API_KEY)));
-  const have = (await read(k, env)) ?? SEED.picks[question.slug];
-  if (have) {
-    if (!isFresh(have) && env.GENRANK_API_KEY && Date.now() - (tried.get(k) ?? 0) > RETRY_MS) {
-      tried.set(k, Date.now());
-      ctx.waitUntil(load().catch((e) => console.error(k, e.message)));
-    }
-    return have;
-  }
-  try {
-    if (env.GENRANK_API_KEY) await allow(env, ip);
-    return await load();
-  } catch (e) {
-    if (SEED.whole[key]) return SEED.whole[key]; // 질문별 답 대신 그 상품 전체 자료
-    throw e;
-  }
-}
+const SLOW_MS = 4500;      // 이보다 오래 걸리면 기다리는 화면을 먼저 보여 준다
 
 /**
  * 분류 사전에 없는 말이면 GenRank에서 브랜드·상품 이름으로 찾아 같은 종류를 알아낸다.
@@ -80,8 +20,7 @@ async function pickOf(key, question, env, ip, ctx) {
 async function categoryByName(name, env, ip) {
   const flat = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   if (flat.length < 2 || name.length > 24 || name.split(' ').length > 3 || /\d{5,}|\d-\d|@/.test(name)) return null;
-  const k = `name:${flat}`;
-  const have = await read(k, env);
+  const k = `name:${flat}`, have = await read(k, env);
   if (have) return have;
   if (unknown.has(flat)) return null;
   if (env.GENRANK_API_KEY) await allow(env, ip);
@@ -90,138 +29,166 @@ async function categoryByName(name, env, ip) {
   return fill(k, LIST_TTL, env, async () => ({ key, noun: CATEGORIES.get(key)[0] }));
 }
 
-/** 상품을 말하면 AI들이 추천한 이름을 돌려준다. slug를 주면 그 질문을 그대로 쓴다. */
-async function recommend(want, slug, env, ip, ctx, key = null) {
-  let found = key ? { key, noun: CATEGORIES.get(key)[0] } : findCategory(want), via = null;
-  if (!found) {
+/** 말한 상품에 맞는 GenRank 분야와 질문을 찾는다. */
+async function questionFor(want, slug, env, ip) {
+  let hit = findCategory(want), via = null;
+  if (!hit) {
     const { item } = parse(want);
-    found = await categoryByName(item, env, ip);
-    if (!found) return { found: false };
-    via = item;
-    want = want.replace(item, found.noun);
+    hit = await categoryByName(item, env, ip);
+    if (!hit) return null;
+    via = item; want = want.replace(item, hit.noun);
   }
-  const questions = await questionsOf(found.key, env, ip);
-  const m = slug && questions.some((q) => q.slug === slug)
-    ? { question: questions.find((q) => q.slug === slug), open: false, near: true, unmet: [] }
-    : findQuestion(want, found.noun, questions);
+  const questions = await questionsOf(hit.key, env, ip), same = slug && questions.find((q) => q.slug === slug);
+  const m = same ? { question: same, open: false, near: true, unmet: [] } : findQuestion(want, hit.noun, questions);
+  return m && { ...hit, ...m, via, questions };
+}
+
+/** 빨리사 안드로이드 앱이 쓰는 응답. 모양을 바꾸지 않는다. */
+async function recommend(want, slug, env, ip, ctx) {
+  const m = await questionFor(want, slug, env, ip);
   if (!m) return { found: false };
-  const pick = await pickOf(found.key, m.question, env, ip, ctx);
+  let pick;
+  try { pick = await pickOf(m.question.slug, env, ip, ctx); }
+  catch (e) { if (!SEED.whole[m.key]) throw e; pick = SEED.whole[m.key]; } // 질문별 답 대신 그 상품 전체 자료
   if (!pick.items.length) return { found: false };
+  const { told, ...rest } = pick;
   return {
-    found: true, key: found.key, via, noun: found.noun, open: m.open, near: m.near, unmet: m.unmet, asked: m.question.text, ...pick,
-    others: questions.filter((q) => q.slug !== m.question.slug).slice(0, 8),
+    found: true, key: m.key, via: m.via, noun: m.noun, open: m.open, near: m.near, unmet: m.unmet, asked: m.question.text, ...rest,
+    others: m.questions.filter((q) => q.slug !== m.question.slug).slice(0, 8),
   };
 }
 
 const MESSAGE = {
-  QUOTA_EXCEEDED: '오늘 새로 물어볼 수 있는 양을 다 썼어요. 쇼핑몰에서 바로 찾기는 그대로 쓸 수 있어요.',
+  QUOTA_EXCEEDED: '오늘 새로 물어볼 수 있는 양을 다 썼어요. 아래 코너는 그대로 쓸 수 있어요.',
   TOO_MANY: '잠깐 사이에 많이 물어보셨어요. 1분 뒤에 다시 눌러 주세요.',
   RATE_LIMITED: '지금 많은 분이 묻고 있어요. 1분 뒤에 다시 눌러 주세요.',
+  OFFLINE: 'GenRank.com과 이어지지 않아요. 아래 코너는 저장해 둔 자료로 그대로 쓸 수 있어요.',
+  SLOW: 'GenRank.com의 대답이 늦어지고 있어요. 잠시 뒤 다시 눌러 주세요.',
 };
 const explain = (e) => MESSAGE[e.code] ?? 'AI 추천을 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.';
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': status === 200 ? 'public, max-age=600' : 'no-store' } });
+const text = (body, type, age = 3600) => new Response(body, { headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': `public, max-age=${age}` } });
 
-const SECURITY = {
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
-};
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': status === 200 ? 'public, max-age=600' : 'no-store' },
-});
+const pathOf = (category, slug, brand) => `/p/${category}/${slug}${brand ? `/${encodeURIComponent(brand)}` : ''}`;
+const withHref = (shelf, category) => shelf.map((x) => ({ ...x, href: x.slug ? pathOf(category, x.q, x.slug) : `${pathOf(category, x.q)}?say=${encodeURIComponent(x.call)}` }));
+const cornerOf = (category, slug) => CORNERS.find((c) => c.slugs.includes(slug)) ?? { id: null, noun: CATEGORIES.get(`products-${category}`)[0], category, slugs: [slug] };
 
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-const htmlHeaders = (error) => ({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': error ? 'no-store' : 'public, max-age=300', ...SECURITY });
-
-/** 첫 화면, 찾은 화면(/?q=), 질문 화면(/p/분야/질문)을 모두 서버에서 완성해 보낸다. fixed는 질문 화면일 때의 { key, slug }. */
-async function page(request, env, url, ctx, ip, fixed) {
-  const asked = fixed ? `${CATEGORIES.get(fixed.key)[0]} 추천해줘` : (url.searchParams.get('q') ?? '').slice(0, 200).trim();
-  const p = parse(asked || EXAMPLE);
-  const shop = p.shop ?? url.searchParams.get('shop') ?? '쿠팡';
-  let pick = null, error = null;
-  if (p.type !== 'again' && p.want && !p.blocked) {
-    try { pick = await recommend(p.want, fixed ? fixed.slug : url.searchParams.get('s'), env, ip, ctx, fixed?.key); } catch (e) { console.error(e.message); error = explain(e); }
-  }
-  let html = await (await env.ASSETS.fetch(new URL('/', url.origin))).text();
-  const put = (from, to) => { html = html.replace(from, () => to); };
-  put('<div id="answer"></div>', `<div id="answer">${renderAnswer({ p, shop, pick, error, example: asked ? null : EXAMPLE })}</div>`);
-  put('value=""', `value="${esc(asked)}"`);
-  const home = !asked, key = pick?.found ? pick.key : fixed?.key;
-  put('content="/og.png"', `content="${esc(url.origin)}${home || !key ? '/og.png' : `/og/${key.slice(9)}.png`}"`);
-  if (home || pick?.found) put('</title>', `</title>\n<link rel="canonical" href="${esc(url.origin + (home ? '/' : pathOf(pick.key, pick.question?.slug)))}">`);
-  if (asked) {
-    put('<body>', '<body class="asked">');
-    const { title, description } = pick?.found ? metaOf(pick) : { title: titleOf(p, pick) };
-    const t = fixed ? title : titleOf(p, pick);
-    put(/<title>.*?<\/title>/, `<title>${esc(t)} | 빨리사</title>`);
-    put(/property="og:title" content="[^"]*"/, `property="og:title" content="${esc(t)}"`);
-    if (description) {
-      put(/name="description" content="[^"]*"/, `name="description" content="${esc(description)}"`);
-      put(/property="og:description" content="[^"]*"/, `property="og:description" content="${esc(description)}"`);
-    }
-  }
-  return new Response(request.method === 'HEAD' ? null : html, { headers: htmlHeaders(error) });
+/** 마트 코너 전체를 저장된 자료만으로 센다. 새로 읽을 것은 뒤에서 읽는다. */
+async function market(env, ctx) {
+  const all = await Promise.all(CORNERS.map(async (c) => {
+    const picks = (await Promise.all(c.slugs.map((s) => savedPick(s, env, ctx)))).filter(Boolean);
+    return { ...c, picks, shelf: withHref(buildShelf(picks), c.category) };
+  }));
+  const ready = all.filter((c) => c.shelf.length);
+  const worst = ready.map((c) => ({ c, p: pairsOf(c.shelf)[0] })).filter((w) => w.p).sort((a, b) => a.p.gap - b.p.gap).slice(0, 6)
+    .map(({ c, p }) => ({ noun: c.noun, call: p.call, heard: p.trouble.heard, href: p.href }));
+  return { corners: all.map((c) => ({ id: c.id, noun: c.noun, total: c.shelf.length, bad: c.shelf.filter((x) => x.trouble).length })), tally: tally(ready), worst };
 }
 
-/** "이 AI만 쓰면 놓치는 상품"에 쓰는 질문. 4주 동안 매주 물은 것으로 골랐다. */
-const COMMON = [
-  ['food-water', 'food-water-transactional-general', '생수'], ['food-water', 'food-water-best-general', '생수'],
-  ['food-coffee', 'food-coffee-best-capsule-coffee', '캡슐커피'], ['food-coffee', 'food-coffee-best-bean-coffee', '원두'], ['food-coffee', 'food-coffee-best-instant-coffee', '스틱커피'],
-  ['beauty-skincare', 'beauty-skincare-best-general-4', '화장품'], ['beauty-skincare', 'skincare-products-sensitive-skin-ko', '스킨케어'],
-  ['electronics-audio', 'electronics-audio-best-general-2', '이어폰'], ['electronics-audio', 'noise-cancelling-headphones-available-ko', '헤드폰'],
-  ['pets-dog-food', 'budget-friendly-dog-food-brands-ko', '강아지사료'],
-  ['sports-running', 'running-shoes-beginners-ko', '러닝화'], ['sports-running', 'running-shoes-offer-value-money-ko', '러닝화'],
-].map(([key, slug, noun]) => ({ key: `products-${key}`, slug, noun }));
+/** 오래 걸리면 null. 읽던 일은 뒤에서 끝까지 한다. */
+async function within(work, ctx) {
+  ctx.waitUntil(work.catch(() => {}));
+  return Promise.race([work, new Promise((r) => { setTimeout(r, SLOW_MS, null); })]);
+}
 
-/** 저장된 답만 바로 보여 주고, 없거나 오래된 것은 뒤에서 차례로 받는다. 한 번에 6개까지. */
-async function commonPicks(env, ctx) {
-  const list = [], need = [];
-  for (const q of COMMON) {
-    const k = `pick:${q.slug}`, pick = (await read(k, env)) ?? SEED.picks[q.slug];
-    if (pick) list.push({ ...q, pick });
-    if ((!pick || !isFresh(pick)) && Date.now() - (tried.get(k) ?? 0) > RETRY_MS) need.push([k, q.slug]);
+/** 코너나 질문 하나의 전화 화면. brand는 부를 이름의 GenRank 주소, said는 직접 적은 이름. */
+async function call(ask, { corner, slug = null, brand = null, kind }) {
+  const { env, ctx, ip, url, head } = ask, origin = url.origin;
+  const base = kind === 'home' ? '/' : slug ? pathOf(corner.category, slug) : `/corner/${corner.id}`;
+  const said = (url.searchParams.get('say') ?? '').replace(/[<>"]/g, '').trim().slice(0, 24);
+  const shops = await market(env, ctx);
+  let picks;
+  try {
+    // 이 화면에 꼭 있어야 하는 답은 없으면 지금 읽고, 같은 코너의 다른 질문은 저장된 것만 쓴다.
+    const need = slug ?? corner.slugs[0];
+    picks = await within(Promise.all(corner.slugs.map((s) => (s === need ? pickOf(s, env, ip, ctx) : savedPick(s, env, ctx)))), ctx);
+  } catch (e) {
+    console.error(e.message);
+    return html(noticePage({ origin, path: base, title: '진열대를 아직 못 채웠어요', text: explain(e), corners: shops.corners, noun: corner.noun }), { status: 503, keep: false, head });
   }
-  if (env.GENRANK_API_KEY && need.length) ctx.waitUntil((async () => {
-    for (const [k, slug] of need.slice(0, 6)) {
-      tried.set(k, Date.now());
-      try { await fill(k, PICK_TTL, env, async () => buildPick(await loadResult(slug, env.GENRANK_API_KEY))); } catch (e) { console.error(k, e.message); }
-    }
-  })());
-  return list;
+  if (!picks) return html(noticePage({ origin, path: base, title: `${corner.noun} 코너로 가는 중이에요`, text: 'AI들이 추천한 이름을 처음 받아 오고 있어요. 몇 초 뒤에 저절로 열려요.', corners: shops.corners, wait: 4 }), { keep: false, head });
+  picks = picks.filter(Boolean);
+  const shelf = withHref(buildShelf(picks), corner.category), listed = slug ? shelf.filter((x) => x.questions.includes(slug)) : shelf;
+  if (!listed.length) return html(noticePage({ origin, path: base, title: '여기는 부를 이름이 없어요', text: '이번 주 AI 답에 상품 이름이 나오지 않은 질문이에요. 다른 코너를 골라 주세요.', corners: shops.corners }), { keep: false, head });
+  let item = brand ? listed.find((x) => x.slug === brand) : hardest(listed);
+  if (brand && !item) return Response.redirect(origin + base, 302);
+  if (said) {
+    item = shelf.find((x) => x.call === said) ?? { name: said, call: said, slug: null, times: 0, ais: [], why: null, q: corner.slugs[0], href: `${base}?say=${encodeURIComponent(said)}` };
+    if (!shelf.includes(item)) { item.trouble = trouble(item, shelf); shelf.push(item); }
+  }
+  const data = {
+    questions: picks.map((p) => p.question).filter((q) => !slug || q.slug === slug || item.questions?.includes(q.slug)),
+    asks: picks.reduce((n, p) => n + p.ais.reduce((a, x) => a + x.tries, 0), 0), ais: Math.max(...picks.map((p) => p.ais.length)),
+    from: picks.map((p) => p.from).sort()[0], to: picks.map((p) => p.to).sort().at(-1),
+  };
+  const list = (await read(`list:products-${corner.category}`, env)) ?? SEED.questions[`products-${corner.category}`] ?? [];
+  return html(callPage({
+    origin, base, slug, corner, item, shelf, listed, data, said, kind: brand || said ? 'name' : kind, path: brand ? pathOf(corner.category, slug, brand) : base, ...shops,
+    others: kind === 'home' ? [] : list.filter((q) => q.slug !== slug).slice(0, 8).map((q) => ({ text: q.text, href: pathOf(corner.category, q.slug) })),
+  }), { head });
 }
 
-async function onlyPage(request, env, url, ctx, label) {
-  const shop = url.searchParams.get('shop') ?? '쿠팡', list = await commonPicks(env, ctx);
-  const { title, description } = onlyMeta(label, gatherMissed(label, list));
-  let html = await (await env.ASSETS.fetch(new URL('/', url.origin))).text();
-  const put = (from, to) => { html = html.replace(from, () => to); };
-  put('<body>', '<body class="only">');
-  put(/<h1>.*?<\/h1>\s*<p>.*?<\/p>/s, `<h1>${esc(label)}만 쓰면<br>놓치는 상품</h1>
-    <p>같은 질문을 되풀이해 물었을 때 ${esc(label)}${iga(label)} 한 번도 말하지 않은 상품을 모았어요. 다른 AI들은 되풀이해 말한 이름이에요. 평소에 묻는 AI를 눌러 보세요.</p>
-    <nav class="ais" aria-label="평소에 묻는 AI">${Object.entries(ONLY).map(([name, slug]) => `<a href="/only/${slug}?shop=${encodeURIComponent(shop)}"${name === label ? ' aria-current="page"' : ''}>${esc(name)}</a>`).join('')}</nav>`);
-  put('href="/only/gpt">내 AI가 놓친 상품', 'href="/">상품 찾기');
-  put('<div id="answer"></div>', `<div id="answer">${renderOnly(label, list, shop)}</div>`);
-  put(/<title>.*?<\/title>/, `<title>${esc(title)} | 빨리사</title>\n<link rel="canonical" href="${esc(url.origin)}/only/${ONLY[label]}">`);
-  put(/property="og:title" content="[^"]*"/, `property="og:title" content="${esc(title)}"`);
-  put(/name="description" content="[^"]*"/, `name="description" content="${esc(description)}"`);
-  put(/property="og:description" content="[^"]*"/, `property="og:description" content="${esc(description)}"`);
-  put('content="/og.png"', `content="${esc(url.origin)}/og/only-${ONLY[label]}.png"`);
-  return new Response(request.method === 'HEAD' ? null : html, { headers: { ...htmlHeaders(), 'Cache-Control': list.length < COMMON.length ? 'no-store' : 'public, max-age=300' } });
+/** /memo?i=질문.브랜드&i=…&to=엄마. 저장된 자료에서 이름을 찾고, 없으면 적힌 이름을 그대로 쓴다. */
+async function memo({ env, ctx, url, head }) {
+  const who = WHO.includes(url.searchParams.get('to')) ? url.searchParams.get('to') : WHO[0], items = [];
+  for (const i of url.searchParams.getAll('i').slice(0, 20)) {
+    const [, slug, brand] = i.match(/^([a-z0-9-]{1,80})\.(.{1,60})$/) ?? [];
+    const corner = slug && CORNERS.find((c) => c.slugs.includes(slug));
+    const picks = slug ? (await Promise.all((corner?.slugs ?? [slug]).map((s) => savedPick(s, env, ctx)))).filter(Boolean) : [];
+    if (!picks.length) continue;
+    const shelf = buildShelf(picks), known = shelf.find((x) => x.slug === brand || x.call === brand);
+    if (!known && !/^[가-힣A-Za-z0-9 .]{1,24}$/.test(brand)) continue;
+    const item = known ?? { call: brand, name: brand, times: 0 };
+    items.push({ ...item, trouble: trouble(item, known ? shelf : [...shelf, item]), noun: corner?.noun ?? '' });
+  }
+  return html(memoPage({ origin: url.origin, path: url.pathname + url.search, items, who, corners: CORNERS }), { keep: items.length > 0, head });
 }
 
-/** 검색엔진에 알릴 주소: 저장해 둔 질문만 넣어 API 한도를 지킨다. */
-function sitemap(origin) {
-  const paths = ['/', ...Object.values(ONLY).map((x) => `/only/${x}`), ...Object.entries(SEED.questions).flatMap(([key, list]) => [pathOf(key), ...list.map((q) => pathOf(key, q.slug))])];
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.map((x) => `<url><loc>${esc(origin + x)}</loc></url>`).join('\n')}\n</urlset>\n`;
+const ics = (origin) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RapidSa//KO', 'BEGIN:VEVENT', 'UID:jangbogi@rapidsa', 'DTSTAMP:20270101T000000Z', 'DTSTART;TZID=Asia/Seoul:20270102T100000', 'DTEND;TZID=Asia/Seoul:20270102T101500', 'RRULE:FREQ=WEEKLY;BYDAY=SA', 'SUMMARY:부모님 장보기 전화', `DESCRIPTION:사 오실 이름을 미리 불러 보기 ${origin}/`, `URL:${origin}/`, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:부모님 장보기 전화', 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+
+/** 검색엔진에 알릴 주소: 첫 화면, 코너, 질문, 코너에 있는 이름. 저장된 것만 넣어 API 한도를 지킨다. */
+async function sitemap(origin, env, ctx) {
+  const shelves = await Promise.all(CORNERS.map(async (c) => withHref(buildShelf((await Promise.all(c.slugs.map((s) => savedPick(s, env, ctx)))).filter(Boolean)), c.category)));
+  const paths = new Set(['/', ...CORNERS.map((c) => `/corner/${c.id}`), ...CORNERS.flatMap((c) => c.slugs.map((s) => pathOf(c.category, s))),
+    ...Object.entries(SEED.questions).flatMap(([key, list]) => list.map((q) => pathOf(key.slice(9), q.slug))), ...shelves.flat().filter((x) => x.slug).map((x) => x.href)]);
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...paths].map((x) => `<url><loc>${origin}${x.replace(/&/g, '&amp;')}</loc></url>`).join('\n')}\n</urlset>\n`;
+}
+
+async function route(ask) {
+  const { env, ctx, ip, url, head } = ask, path = url.pathname, go = (to) => Response.redirect(url.origin + to, 302);
+  if (path === '/') {
+    const q = (url.searchParams.get('q') ?? '').slice(0, 100).trim();
+    if (!q) return call(ask, { corner: CORNERS[0], kind: 'home' });
+    const miss = (title, t, status = 200) => html(noticePage({ origin: url.origin, path: '/', title, text: t, corners: CORNERS }), { status, keep: false, head });
+    if (parse(q).blocked) return miss('찾을 수 없는 상품이에요', '다른 상품을 적어 주세요.', 400);
+    try {
+      const want = parse(q).want || q, near = CORNERS.find((c) => c.noun === want.replace(/\s/g, ''));
+      if (near) return go(`/corner/${near.id}`);
+      const m = await questionFor(want, null, env, ip);
+      return m ? go(pathOf(m.key.slice(9), m.question.slug)) : miss('그 코너는 아직 없어요', 'AI들에게 물은 기록이 없는 상품이에요. 아래 코너에서 골라 주세요.');
+    } catch (e) { console.error(e.message); return miss('지금은 찾지 못했어요', explain(e), 503); }
+  }
+  if (path === '/memo') return memo(ask);
+  if (path === '/jangbogi.ics') return text(ics(url.origin), 'text/calendar');
+  if (path === '/robots.txt') return text(`User-agent: *\nDisallow: /api/\nSitemap: ${url.origin}/sitemap.xml\n`, 'text/plain');
+  if (path === '/sitemap.xml') return text(await sitemap(url.origin, env, ctx), 'application/xml');
+  const c = path.match(/^\/corner\/([a-z-]+)$/);
+  if (c) { const corner = CORNERS.find((x) => x.id === c[1]); return corner ? call(ask, { corner, kind: 'corner' }) : go('/'); }
+  const p = path.match(/^\/p\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?(?:\/([^/]{1,80}))?$/);
+  if (p && CATEGORIES.has(`products-${p[1]}`)) {
+    if (p[2]) return call(ask, { corner: cornerOf(p[1], p[2]), slug: p[2], brand: p[3] ? decodeURIComponent(p[3]) : null, kind: 'question' });
+    const corner = CORNERS.find((x) => x.category === p[1]);
+    if (corner) return go(`/corner/${corner.id}`);
+    try { const [q] = await questionsOf(`products-${p[1]}`, env, ip); return go(q ? pathOf(p[1], q.slug) : '/'); } catch { return go('/'); }
+  }
+  if (/^\/(?:p|only|corner)\//.test(path)) return go('/');
+  return env.ASSETS.fetch(ask.request);
 }
 
 export default {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
+    const url = new URL(request.url), ip = request.headers.get('CF-Connecting-IP') ?? 'local';
     if (request.method !== 'GET' && request.method !== 'HEAD') return json({ message: 'GET만 받습니다.' }, 405);
-    const ip = request.headers.get('CF-Connecting-IP') ?? 'local';
     if (url.pathname === '/api/pick') {
       const want = (url.searchParams.get('q') ?? '').slice(0, 100).trim();
       if (!want) return json({ message: '무엇을 찾는지 알려 주세요.' }, 400);
@@ -230,16 +197,10 @@ export default {
       catch (e) { console.error(e.message); return json({ message: explain(e) }, 503); }
     }
     if (url.pathname.startsWith('/api/')) return json({ message: '없는 주소입니다.' }, 404);
-    if (url.pathname === '/') return page(request, env, url, ctx, ip);
-    if (url.pathname === '/robots.txt') return new Response(`User-agent: *\nDisallow: /api/\nSitemap: ${url.origin}/sitemap.xml\n`, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-    if (url.pathname === '/sitemap.xml') return new Response(sitemap(url.origin), { headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' } });
-    const at = url.pathname.match(/^\/p\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?$/);
-    if (at && CATEGORIES.has(`products-${at[1]}`)) {
-      return page(request, env, url, ctx, ip, { key: `products-${at[1]}`, slug: at[2] ?? null });
-    }
-    const only = Object.entries(ONLY).find(([, slug]) => url.pathname === `/only/${slug}`);
-    if (only) return onlyPage(request, env, url, ctx, only[0]);
-    if (/^\/(?:p|only)\//.test(url.pathname)) return Response.redirect(`${url.origin}/`, 302);
-    return env.ASSETS.fetch(request);
+    return route({ request, env, ctx, ip, url, head: request.method === 'HEAD' });
+  },
+  /** 매주 새 측정이 나오는 일요일 밤과 월요일에 모든 코너를 새로 읽는다. 시각은 wrangler.jsonc의 crons. */
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(refreshWeek(CORNER_QUESTIONS, env).then((n) => console.log(`새로 읽은 질문 ${n}개`)));
   },
 };

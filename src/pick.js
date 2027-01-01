@@ -73,6 +73,15 @@ export function reason(lines, names) {
 const order = (a, b) => b.n.filter(Boolean).length - a.n.filter(Boolean).length || sum(b.n) - sum(a.n) || (a.name < b.name ? -1 : 1);
 const sum = (n) => n.reduce((x, y) => x + y, 0);
 
+// 이름이 비슷하니 조심하라고 알려 준 문장인지
+const WARNS = /(?:이름|발음|명칭|제품명|상품명)[^.。\n]{0,30}(?:헷갈|혼동|비슷|유사)|(?:헷갈|혼동)[^.。\n]{0,30}(?:이름|발음|명칭|제품명|상품명)/;
+/** 이번 주 답 가운데 이름이 헷갈릴 수 있다고 알려 준 답이 몇 편인지 센다. */
+export function countWarnings(responses) {
+  const ok = responses.filter((r) => r.status === 'ok' && r.response_text).map((r) => plain(r.response_text));
+  const hit = ok.filter((t) => WARNS.test(t));
+  return { all: ok.length, warned: hit.length, said: hit.map((t) => t.match(WARNS)[0].slice(0, 80)).slice(0, 2) };
+}
+
 export function buildPick(result) {
   const ids = [...new Set(result.cells_4w.cells.map((c) => c.model_id))]
     .sort((a, b) => AI.findIndex(([k]) => a.startsWith(k)) - AI.findIndex(([k]) => b.startsWith(k)));
@@ -94,6 +103,7 @@ export function buildPick(result) {
   const crowd = (s, name) => items.filter((o) => o.name !== name && !name.includes(o.name) && norm(s).includes(norm(o.name))).length;
   return {
     question: { slug: result.question.slug, text: result.question.text },
+    told: countWarnings(result.responses),
     week: result.week_start, from: result.cells_4w.from_week, to: result.cells_4w.to_week,
     ais: ids.map((id, a) => ({ label: label(id, named.get(id)), name: named.get(id) ?? id, tries: tries[a] })),
     items: items.map(({ raw, slug, name, n }) => {

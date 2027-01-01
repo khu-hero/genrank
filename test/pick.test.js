@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { directQuery, parse, searchUrl, shopQuery } from '../public/parse.js';
-import { onlyAsked, renderAnswer } from '../public/render.js';
+import { callSign, difference, sounds, spoken, trouble, understood } from '../public/ear.js';
+import { story } from '../public/view.js';
+import { buildShelf, callName, hardest, pairsOf, tally } from '../src/shelf.js';
+import { isFresh, refreshWeek } from '../src/store.js';
 import worker from '../src/worker.js';
 import { expectedWeek } from '../src/genrank.js';
 import { CATEGORIES } from '../src/lexicon.js';
 import { findCategory, findQuestion } from '../src/match.js';
-import { buildPick, koreanName, plain, reason } from '../src/pick.js';
+import { buildPick, countWarnings, koreanName, plain, reason } from '../src/pick.js';
 
 test('말에서 쇼핑몰, 규격, 수량을 뽑는다', () => {
   const p = parse('쿠팡에서 물맛 좋은 생수 2L 6개 추천해줘');
@@ -42,13 +45,6 @@ test('제일 좋은, 인기 있는도 추천으로 잇고 비슷한 이름은 �
   assert.equal(directQuery(parse('가장 맛있는 커피 찾아줘')), '맛있는 커피');
   for (const s of ['제일제당 햇반 찾아줘', '싼타페 매트 찾아줘', '비싼 와인잔 찾아줘']) assert.equal(parse(s).type, 'search', s);
   assert.equal(parse('제일제당 햇반 찾아줘').item, '제일제당 햇반');
-});
-test('검색만 해도 추천을 함께 보여 주고, 싼 순서가 아니라고 알린다', () => {
-  const pick = { found: true, noun: '생수', near: true, unmet: [], others: [], ...buildPick(RESULT('w', '가성비 좋은 생수 뭐 있어?')) };
-  const show = (q) => renderAnswer({ p: parse(q), shop: '쿠팡', pick });
-  assert.match(show('생수 찾아줘'), /바로 찾을게요[\s\S]*나물/);
-  assert.match(show('제일 싼 생수 추천해줘'), /싼 순서가 아니에요\. AI들이 가성비가/);
-  assert.match(show('생수 최저가'), /가격을 비교하지 않아요[\s\S]*나물/);
 });
 test('가격 조건은 검색어에 넣지 않는다', () => {
   const p = parse('3만원 이하 원두 추천해줘');
@@ -104,24 +100,6 @@ const RESULT = (slug, text, week = expectedWeek(new Date())) => ({
     { entity_id: '1', model_id: 'openai/x', trials: 4, mentions: 4 }, { entity_id: '1', model_id: 'anthropic/y', trials: 4, mentions: 1 },
     { entity_id: '2', model_id: 'openai/x', trials: 4, mentions: 0 }, { entity_id: '2', model_id: 'anthropic/y', trials: 4, mentions: 4 }, { entity_id: '3', model_id: 'openai/x', trials: 4, mentions: 0 }] },
 });
-test('말한 AI가 많은 순서로 놓고 횟수를 그대로 보여 준다', () => {
-  const pick = buildPick(RESULT('w', '생수?'));
-  assert.deepEqual(pick.items.map((x) => [x.name, x.n]), [['나물', [4, 1]], ['다물', [0, 4]]]);
-  const html = renderAnswer({ p: parse('생수 추천해줘'), shop: '쿠팡', pick: { found: true, noun: '생수', near: true, unmet: [], others: [], ...pick } });
-  assert.match(html, /AI 2곳 모두<\/b> <span>8번 물어 5번 나옴/);
-  assert.match(html, /GenRank\.com/);
-  assert.ok(!html.includes('<b>깔끔한'));
-});
-test('AI마다 답이 갈리면 알린다', () => {
-  const pick = { found: true, noun: '생수', near: true, unmet: [], others: [], ...buildPick(RESULT('w', '생수?')) };
-  const show = (items) => renderAnswer({ p: parse('생수 추천해줘'), shop: '쿠팡', pick: { ...pick, items } });
-  assert.match(show([{ name: '다물', n: [0, 4], why: [] }]), /많이 갈렸어요/);
-  assert.doesNotMatch(show([{ name: '나물', n: [4, 1], why: [] }]), /많이 갈렸어요/);
-});
-test('화면에 넣는 말은 태그로 해석되지 않는다', () => {
-  for (const q of ['<img src=x onerror=alert(1)> 추천해줘', '"><script>alert(1)</script> 찾아줘']) assert.ok(!/<(?:img|script)/.test(renderAnswer({ p: parse(q), shop: '"><script>', pick: null })));
-});
-
 // ── 서버 ──
 function world({ status = 200, code, limited = false, names = [] } = {}) {
   const calls = [], kv = new Map(), waits = [];
@@ -174,62 +152,127 @@ test('개인정보처럼 보이는 말과 긴 말은 GenRank에 묻지 않는다
   assert.equal(w.calls.length, 0);
 });
 
-// ── 질문 주소와 출처 ──
-const SITE = { STORE: { get: async () => null, put: async () => {} }, ASSETS: { fetch: async () => new Response(await readFile(new URL('../public/index.html', import.meta.url), 'utf8')) } };
-const open = (path) => worker.fetch(new Request(`https://x.test${path}`), SITE, { waitUntil() {} });
-test('화면마다 "출처: GenRank.com"과 질문 페이지 링크, 측정 주가 첫 HTML에 들어 있다', async () => {
-  for (const path of ['/', '/p/food-water/food-water-best-general', `/?q=${encodeURIComponent('생수 추천해줘')}`]) {
-    const text = (await (await open(path)).text());
-    assert.match(text.replace(/<[^>]+>/g, ''), /출처: GenRank\.com 이 질문의 답, 측정 주 \d+월 \d+일부터/, path);
-    assert.match(text, /href="https:\/\/www\.genrank\.com\/ko-kr\/q\/food-water-(?:best|transactional)-general"/, path);
-    assert.match(text, /놓친 이름[\s\S]*찾아보기/);
+// ── 소리와 이름 ──
+const item = (call, times = 5) => ({ call, name: call, times });
+const RAMEN = [item('신라면', 11), item('진라면', 7), item('신라면 툼바', 8), item('불닭볶음면', 19), item('열라면', 15)];
+test('이름을 표준 발음법대로 소리로 바꾼다', () => {
+  assert.deepEqual(['신라면', '진라면', '불닭볶음면', '서울우유', '백산수', '햇반'].map(sounds), ['실라면', '질라면', '불닥보끔면', '서우루유', '백산수', '핻반']);
+  assert.equal(spoken('샘표 701'), '샘표 칠공일');
+  assert.equal(spoken('아이시스 8.0'), '아이시스 팔점영');
+});
+test('진라면과 신라면은 아주 가깝고, 불닭볶음면과는 멀다', () => {
+  assert.ok(difference('진라면', '신라면') < .2);
+  assert.ok(difference('탐사수', '삼다수') < .34);
+  assert.ok(difference('진라면', '불닭볶음면') > .6);
+});
+test('덜 익숙한 이름이 더 익숙한 이름으로 들리고, 거꾸로는 아니다', () => {
+  assert.deepEqual(trouble(RAMEN[1], RAMEN), { kind: 'sound', heard: '신라면', gap: .1 });
+  assert.equal(trouble(RAMEN[0], RAMEN), null);
+  assert.deepEqual(trouble(RAMEN[2], RAMEN), { kind: 'front', heard: '신라면' });
+  assert.equal(trouble(RAMEN[2], RAMEN, 'home'), null); // 조용한 집에서는 끝까지 들린다
+  assert.equal(trouble(item('홈플러스 시그니처 무라벨 맑은 샘물'), []).kind, 'long');
+});
+test('같은 상품을 길게 부른 이름끼리는 헷갈린다고 하지 않는다', () => {
+  assert.equal(trouble(item('CJ 햇반'), [item('햇반', 9)]), null);
+  assert.equal(trouble(item('The미식 밥'), [item('더미식', 9)]), null);
+});
+test('국문통화표로 고쳐 부르는 말을 만든다', () => {
+  assert.equal(callSign('진라면', trouble(RAMEN[1], RAMEN)).line, '지게의 지읒, 진라면이요. 신라면 말고요.');
+  assert.equal(callSign('신라면 툼바', trouble(RAMEN[2], RAMEN)).line, '그냥 신라면 말고, 뒤에 툼바요. 통신의 티읕, 툼바.');
+  const downy = [item('다우니 호텔 컬렉션 미스티크', 8), item('다우니 향수컬렉션 미스티크', 8)];
+  assert.equal(trouble(downy[0], downy).kind, 'long'); // 횟수가 같으면 한쪽만 헷갈린다고 한다
+  assert.equal(callSign(downy[1].call, trouble(downy[1], downy)).line, '다우니 중에 향수컬렉션이요. 야자수의 ‘야’, 향수컬렉션. 호텔 컬렉션 말고요.');
+  assert.equal(callSign('불닭볶음면', null).line, '불닭볶음면이요.');
+});
+test('받아쓴 글에서 알아들은 상품을 찾는다', () => {
+  assert.equal(understood('신라면', RAMEN).call, '신라면');
+  assert.equal(understood('지게의 지읒 진라면이요 신라면 말고요', RAMEN).call, '진라면');
+  assert.equal(understood('실라면', RAMEN).call, '신라면');
+  assert.equal(understood('오늘 날씨 어때', RAMEN), null);
+});
+
+// ── 진열대 ──
+const PICK = (names, slug = 'food-instant-best-spicy-ramen', told) => ({ question: { slug, text: '매운 라면 추천해 줘' }, week: '2026-12-27', from: '2026-12-06', to: '2026-12-27', ...(told && { told }), ais: [{ label: 'GPT', name: 'GPT', tries: 4 }], items: names.map(([name, n]) => ({ name, slug: `s-${n}`, n: [n], why: [] })) });
+test('회사 이름과 포장을 떼고 부르는 이름을 만들고, 두 질문의 횟수를 더한다', () => {
+  assert.deepEqual(['농심 신라면', '진라면 매운맛', '오뚜기 열라면', '동원 샘물', '샘표 701', '햇반 210g', '이오 유산균 음료 190ml, 24개'].map(callName), ['신라면', '진라면', '열라면', '동원 샘물', '샘표 701', '햇반', '이오 유산균 음료']);
+  const shelf = buildShelf([PICK([['농심 신라면', 4], ['CU', 3]]), PICK([['신라면', 3], ['진라면', 2]], 'b')]);
+  assert.deepEqual(shelf.map((x) => [x.call, x.times, x.questions.length]), [['신라면', 7, 2], ['진라면', 2, 1]]);
+  assert.equal(hardest(shelf).call, '진라면');
+  assert.deepEqual(pairsOf(shelf).map((x) => [x.call, x.trouble.heard]), [['진라면', '신라면']]);
+});
+test('모든 코너를 더한 수는 이름마다 한 번씩만 센다', () => {
+  const picks = [PICK([['신라면', 4], ['진라면', 2], ['불닭볶음면', 3]], 'a', { all: 6, warned: 1, said: [] })];
+  const t = tally([{ shelf: buildShelf(picks), picks }]);
+  assert.deepEqual([t.names, t.clear, t.sound, t.front, t.long, t.answers, t.warned], [3, 2, 1, 0, 0, 6, 1]);
+});
+test('이름이 헷갈린다고 알려 준 AI 답만 센다', () => {
+  const r = (response_text, status = 'ok') => ({ status, response_text });
+  assert.deepEqual(countWarnings([r('신라면은 얼큰해요.'), r('이름이 비슷한 진라면과 헷갈리지 마세요.'), r('맛이 비슷해요.'), r('이름이 헷갈려요', 'error')]), { all: 3, warned: 1, said: ['이름이 비슷한 진라면과 헷갈'] });
+});
+test('새 주가 되면 지난주 답만 다시 읽는다', async () => {
+  const w = world(), now = new Date(), kv = new Map([['pick:a', JSON.stringify({ week: '2020-01-05' })], ['pick:b', JSON.stringify({ week: expectedWeek(now), told: {} })]]);
+  const env = { GENRANK_API_KEY: 'k', STORE: { get: async (k) => JSON.parse(kv.get(k) ?? 'null'), put: async (k, v) => { kv.set(k, v); } } };
+  assert.equal(await refreshWeek(['a', 'b', 'c'], env, now), 2);
+  assert.equal(w.calls.length, 2); assert.ok(isFresh(JSON.parse(kv.get('pick:a')), now));
+});
+
+// ── 화면 ──
+const NAMES = [['불닭볶음면', 4], ['농심 신라면', 3], ['진라면 매운맛', 2]];
+const site = (extra = {}) => {
+  const kv = { 'pick:food-instant-best-spicy-ramen': PICK(NAMES, undefined, { all: 6, warned: 0, said: [] }) }, waits = [];
+  const env = { STORE: { get: async (k) => kv[k] ?? null, put: async () => {} }, ASSETS: { fetch: async () => new Response('', { status: 404 }) }, ...extra };
+  return async (path) => worker.fetch(new Request(`https://x.test${path}`), env, { waitUntil: (p) => waits.push(p) });
+};
+const open = site(), page = async (path) => (await open(path)).text(), words = (t) => t.replace(/<(script|style)[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, '');
+const AT = '/p/food-instant/food-instant-best-spicy-ramen';
+test('첫 HTML에 결과, 고쳐 부르는 말, 출처와 측정 주가 모두 들어 있다', async () => {
+  for (const path of ['/', '/corner/ramen', AT, `${AT}/s-2`]) {
+    const t = await page(path);
+    assert.match(words(t), /진라면이요, 신라면 말고![\s\S]*엄마가 신라면을 담으셨어요[\s\S]*지게의 지읒, 진라면이요\. 신라면 말고요\./, path);
+    assert.match(words(t), /출처: GenRank\.com “매운 라면 추천해 줘”의 답, 측정 주 12월 6일부터 12월 27일까지/, path);
+    assert.match(t, /href="https:\/\/www\.genrank\.com\/ko-kr\/q\/food-instant-best-spicy-ramen"/);
+    assert.match(t, /href="https:\/\/www\.genrank\.com\/ko-kr\/e\/s-2"/);
   }
 });
-test('질문마다 제목, 설명, 공유 그림, 대표 주소가 다르다', async () => {
-  const a = await (await open('/p/food-water/food-water-transactional-general')).text();
-  assert.match(a, /<title>가성비 좋은 생수 뭐 있어\? AI 6곳의 답 \| 빨리사<\/title>/);
-  assert.match(a, /name="description" content="AI 6곳이 많이 말한 이름은 [^"]*출처: GenRank\.com"/);
-  assert.match(a, /og:image" content="https:&#47;&#47;|og:image" content="https:\/\/x\.test\/og\/food-water\.png"/);
-  assert.match(a, /rel="canonical" href="https:\/\/x\.test\/p\/food-water\/food-water-transactional-general"/);
-  assert.match(await (await open('/')).text(), /rel="canonical" href="https:\/\/x\.test\/"/);
+test('주소마다 제목, 설명, 대표 주소, 공유 그림이 있다', async () => {
+  const paths = ['/', '/corner/ramen', AT, `${AT}/s-2`, `${AT}/s-4`], all = await Promise.all(paths.map(page)), pull = (re) => all.map((t) => t.match(re)?.[1]);
+  for (const re of [/<title>(.*?)<\/title>/, /name="description" content="(.*?)"/, /rel="canonical" href="(.*?)"/]) assert.equal(new Set(pull(re)).size, paths.length, String(re));
+  assert.match(all[3], /<title>진라면이요, 신라면 말고! 전화로는 똑같이 들려요 \| 빨리사<\/title>/);
+  for (const u of pull(/og:image" content="https:\/\/x\.test(.*?)"/)) await readFile(new URL(`../public${u}`, import.meta.url));
 });
-test('사이트맵과 robots.txt가 질문 주소를 알리고, 없는 분야는 첫 화면으로 보낸다', async () => {
-  assert.match(await (await open('/sitemap.xml')).text(), /<loc>https:\/\/x\.test\/p\/food-water\/food-water-best-general<\/loc>/);
-  assert.match(await (await open('/robots.txt')).text(), /Sitemap: https:\/\/x\.test\/sitemap\.xml/);
-  assert.equal((await open('/p/people')).status, 302);
+test('쪽지는 이름을 크게 적고 검색에는 나오지 않게 한다', async () => {
+  const t = await page(`/memo?i=food-instant-best-spicy-ramen.s-2&to=${encodeURIComponent('할머니')}`);
+  assert.match(t, /og:title" content="진라면 사 오세요 \(신라면 말고요\)"/);
+  assert.match(t, /할머니, 이거예요[\s\S]*<strong>진라면<\/strong><s>신라면<\/s>/);
+  assert.match(t, /name="robots" content="noindex"/);
+  assert.match(await page('/memo'), /쪽지에 적을 이름이 없어요/);
+  assert.doesNotMatch(await page('/memo?i=food-instant-best-spicy-ramen.<img src=x>'), /<img/);
 });
-test('늘 묻는 AI가 놓친 이름을 고른다', () => {
-  const ais = ['가', '나', '다'].map((label) => ({ label, tries: 4 }));
-  const items = [{ name: 'A', n: [3, 1, 0] }, { name: 'B', n: [0, 4, 3] }, { name: 'C', n: [0, 1, 1] }, { name: 'D', n: [0, 0, 4] }];
-  const got = onlyAsked({ ais, items }, 0);
-  assert.deepEqual([got.first.name, got.missed.name, got.by], ['A', 'B', 1]);
-  const near = [{ name: '나이키 페가수스42', n: [2, 0, 0] }, { name: '나이키 페가수스 시리즈', n: [0, 4, 2] }].map((x) => ({ ...x, n: ais.map((_, k) => x.n[k] ?? 0) }));
-  assert.equal(onlyAsked({ ais, items: near }, 0).missed, null); // 이름이 겹치면 놓쳤다고 하지 않는다
-  assert.equal(onlyAsked({ ais, items }, 1).missed, null); // D는 한 곳만 말했으니 놓쳤다고 하지 않는다
+test('사이트맵과 robots.txt가 코너, 질문, 이름 주소를 알리고, 예전 주소는 첫 화면으로 보낸다', async () => {
+  const t = await page('/sitemap.xml');
+  for (const u of ['/corner/ramen', AT, `${AT}/s-2`, '/p/food-water/food-water-best-general']) assert.ok(t.includes(`<loc>https://x.test${u}</loc>`), u);
+  assert.match(await page('/robots.txt'), /Sitemap: https:\/\/x\.test\/sitemap\.xml/);
+  for (const u of ['/p/people', '/only/gpt', '/corner/none']) assert.equal((await open(u)).status, 302, u);
+  assert.equal((await open(`/?q=${encodeURIComponent('라면')}`)).headers.get('location'), 'https://x.test/corner/ramen');
 });
-test('한두 번만 물은 질문에서는 놓쳤다고 말하지 않는다', () => {
-  const pick = { found: true, key: 'products-food-water', noun: '생수', near: true, unmet: [], others: [], ...buildPick(RESULT('w', '생수?')) };
-  const show = (tries) => renderAnswer({ p: parse('생수 추천해줘'), shop: '쿠팡', pick: { ...pick, ais: pick.ais.map((a) => ({ ...a, tries })) } });
-  assert.doesNotMatch(show(1), /놓친/);
+test('자료가 없거나 이어지지 않거나 늦으면 알기 쉬운 말로 알린다', async () => {
+  const none = await open('/corner/softener'); assert.equal(none.status, 503); assert.match(words(await none.text()), /진열대를 아직 못 채웠어요/);
+  world({ status: 429, code: 'QUOTA_EXCEEDED' });
+  assert.match(words(await (await site({ GENRANK_API_KEY: 'k' })('/corner/dish-soap')).text()), /오늘 새로 물어볼 수 있는 양을 다 썼어요/);
+  globalThis.fetch = async () => { throw new TypeError('끊김'); };
+  assert.match(words(await (await site({ GENRANK_API_KEY: 'k' })('/corner/coffee')).text()), /GenRank\.com과 이어지지 않아요/);
+  let done; globalThis.fetch = () => new Promise((r) => { done = () => r(Response.json({ code: 'X' }, { status: 500 })); });
+  const slow = await (await site({ GENRANK_API_KEY: 'k' })('/corner/yogurt')).text(); done();
+  assert.match(slow, /http-equiv="refresh" content="4"/); assert.match(words(slow), /요구르트 코너로 가는 중이에요/);
+});
+test('직접 적은 이름은 태그로 해석되지 않고 검색에 나오지 않는다', async () => {
+  const t = await page(`/corner/ramen?say=${encodeURIComponent('<script>alert(1)</script>')}`);
+  assert.doesNotMatch(t, /<script>alert/); assert.match(t, /noindex/);
+  assert.match(words(await page(`/corner/ramen?say=${encodeURIComponent('신나면')}`)), /엄마가 신라면을 담으셨어요/);
+});
+test('받아쓰기 기능이 실제로 들은 것이 있으면 그 결과를 따른다', () => {
+  assert.match(story(RAMEN[1], RAMEN, 'mart', '아빠', RAMEN[0]).head, /아빠가 신라면을/);
+  assert.equal(story(RAMEN[1], RAMEN, 'mart', '아빠', RAMEN[1]).t, null);
 });
 test('범위를 나타내는 물결표는 남긴다', () => { assert.equal(plain('모가 5,000~12,000개, ~~옛값~~ **새값**'), '모가 5,000~12,000개, 옛값 새값'); });
 
-test('이 AI만 쓰면 놓치는 상품: 주소마다 제목과 출처가 있고, 놓친 상품이 첫 HTML에 있다', async () => {
-  const gpt = await (await open('/only/gpt')).text(), naver = await (await open('/only/naver-briefing')).text();
-  assert.match(gpt, /<title>GPT만 쓰면 놓치는 상품 \| 빨리사<\/title>/);
-  assert.match(gpt, /질문 2개 가운데 2개에서 놓쳤어요/);
-  assert.match(gpt, /스파클 생수[\s\S]*네이버 브리핑은 4번 중 4번 말했어요[\s\S]*노브랜드 미네랄워터/);
-  assert.match(gpt.replace(/<[^>]+>/g, ''), /출처: GenRank\.com/);
-  assert.match(naver, /질문 2개 가운데 1개에서 놓쳤어요/);
-  assert.match(naver, /놓친 상품이 없는 질문/);
-  assert.match(gpt, /GPT가 한 번도 말하지 않은 상품/);
-  assert.match(naver, /네이버 브리핑이 한 번도 말하지 않은 상품/);
-  assert.equal((await open('/only/none')).status, 302);
-});
-test('저장된 답이 없으면 뒤에서 6개까지만 받는다', async () => {
-  const w = world(), waits = [];
-  const env = { ...SITE, GENRANK_API_KEY: 'k' };
-  await worker.fetch(new Request('https://x.test/only/claude'), env, { waitUntil: (p) => waits.push(p) });
-  await Promise.all(waits);
-  assert.ok(w.calls.length > 0 && w.calls.length <= 6);
-});

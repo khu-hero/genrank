@@ -6,7 +6,9 @@ export class ApiError extends Error {
 
 async function get(path, key, fetcher) {
   if (!key) throw new ApiError(503, 'NO_KEY');
-  const res = await fetcher(`${BASE}${path}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) });
+  let res;
+  try { res = await fetcher(`${BASE}${path}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(9_000) }); }
+  catch (e) { throw new ApiError(504, e.name === 'TimeoutError' ? 'SLOW' : 'OFFLINE'); } // 느리거나 이어지지 않음
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, body.code ?? 'UNKNOWN');
   return body;
